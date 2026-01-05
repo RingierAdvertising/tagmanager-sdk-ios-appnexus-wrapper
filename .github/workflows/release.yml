@@ -141,9 +141,9 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.version }}
-          name: v${{ inputs.version }}
+          name: ${{ inputs.version }}
           body: |
-            ## AppNexus SDK v${{ inputs.version }}
+            ## AppNexus SDK ${{ inputs.version }}
             
             This release contains the following XCFrameworks from the [AppNexus Mobile SDK](https://github.com/appnexus/mobile-sdk-ios-spm):
             
