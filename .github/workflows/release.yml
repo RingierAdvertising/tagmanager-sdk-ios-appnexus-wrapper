@@ -1,0 +1,180 @@
+name: Release XCFrameworks
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'AppNexus SDK version to release (e.g., 9.1.1)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Download and Release XCFrameworks
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate version format
+        run: |
+          if [[ ! "${{ inputs.version }}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Error: Version must be in format X.Y.Z (e.g., 9.1.1)"
+            exit 1
+          fi
+
+      - name: Download OMSDK_Microsoft from CDN
+        run: |
+          echo "Downloading OMSDK_Microsoft v${{ inputs.version }}..."
+          curl -fSL -o OMSDK_Microsoft.zip \
+            "https://adsdkprod.azureedge.net/mobile/ios/releases/${{ inputs.version }}/dynamic/OMSDK_Microsoft.zip"
+          
+          if [ ! -f OMSDK_Microsoft.zip ]; then
+            echo "Error: Failed to download OMSDK_Microsoft"
+            exit 1
+          fi
+          
+          mv OMSDK_Microsoft.zip OMSDK_Microsoft.xcframework.zip
+          echo "Successfully downloaded OMSDK_Microsoft"
+
+      - name: Download AppNexusSDK from CDN
+        run: |
+          echo "Downloading AppNexusSDK v${{ inputs.version }}..."
+          curl -fSL -o AppNexusSDKDynamic.zip \
+            "https://adsdkprod.azureedge.net/mobile/ios/releases/${{ inputs.version }}/dynamic/AppNexusSDKDynamic.zip"
+          
+          if [ ! -f AppNexusSDKDynamic.zip ]; then
+            echo "Error: Failed to download AppNexusSDK"
+            exit 1
+          fi
+          
+          mv AppNexusSDKDynamic.zip AppNexusSDK.xcframework.zip
+          echo "Successfully downloaded AppNexusSDK"
+
+      - name: Calculate checksums
+        id: checksums
+        run: |
+          OMSDK_CHECKSUM=$(shasum -a 256 OMSDK_Microsoft.xcframework.zip | awk '{print $1}')
+          APPNEXUS_CHECKSUM=$(shasum -a 256 AppNexusSDK.xcframework.zip | awk '{print $1}')
+          
+          echo "omsdk_checksum=$OMSDK_CHECKSUM" >> $GITHUB_OUTPUT
+          echo "appnexus_checksum=$APPNEXUS_CHECKSUM" >> $GITHUB_OUTPUT
+          
+          echo "OMSDK_Microsoft checksum: $OMSDK_CHECKSUM"
+          echo "AppNexusSDK checksum: $APPNEXUS_CHECKSUM"
+
+      - name: Update Package.swift
+        run: |
+          VERSION="${{ inputs.version }}"
+          OMSDK_CHECKSUM="${{ steps.checksums.outputs.omsdk_checksum }}"
+          APPNEXUS_CHECKSUM="${{ steps.checksums.outputs.appnexus_checksum }}"
+          REPO="${{ github.repository }}"
+          
+          cat > Package.swift << EOF
+          // swift-tools-version:5.3
+          // The swift-tools-version declares the minimum version of Swift required to build this package.
+
+          import PackageDescription
+
+          let package = Package(
+              name: "AppNexusSDK",
+              defaultLocalization: "en",
+              platforms: [
+                  .iOS(.v12)
+              ],
+              products: [
+                  .library(
+                      name: "AppNexusSDK",
+                      targets: [
+                          "OMSDK_Microsoft",
+                          "AppNexusSDKTarget"
+                      ]
+                  )
+              ],
+              targets: [
+                  .binaryTarget(
+                      name: "OMSDK_Microsoft",
+                      url: "https://github.com/${REPO}/releases/download/${VERSION}/OMSDK_Microsoft.xcframework.zip",
+                      checksum: "${OMSDK_CHECKSUM}"
+                  ),
+                  .binaryTarget(
+                      name: "AppNexusSDKTarget",
+                      url: "https://github.com/${REPO}/releases/download/${VERSION}/AppNexusSDK.xcframework.zip",
+                      checksum: "${APPNEXUS_CHECKSUM}"
+                  )
+              ]
+          )
+          EOF
+          
+          echo "Updated Package.swift with version $VERSION"
+          cat Package.swift
+
+      - name: Commit Package.swift changes
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          
+          git add Package.swift
+          git commit -m "Update Package.swift for version ${{ inputs.version }}"
+          git push origin main
+
+      - name: Create and push tag
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          
+          if git rev-parse "${{ inputs.version }}" >/dev/null 2>&1; then
+            echo "Tag ${{ inputs.version }} already exists, deleting and recreating..."
+            git tag -d "${{ inputs.version }}" || true
+            git push origin --delete "${{ inputs.version }}" || true
+          fi
+          
+          git tag "${{ inputs.version }}"
+          git push origin "${{ inputs.version }}"
+          echo "Created and pushed tag ${{ inputs.version }}"
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.version }}
+          name: v${{ inputs.version }}
+          body: |
+            ## AppNexus SDK v${{ inputs.version }}
+            
+            This release contains the following XCFrameworks from the [AppNexus Mobile SDK](https://github.com/appnexus/mobile-sdk-ios-spm):
+            
+            - `OMSDK_Microsoft.xcframework.zip`
+            - `AppNexusSDK.xcframework.zip`
+            
+            ### Checksums (SHA256)
+            
+            | Framework | Checksum |
+            |-----------|----------|
+            | OMSDK_Microsoft | `${{ steps.checksums.outputs.omsdk_checksum }}` |
+            | AppNexusSDK | `${{ steps.checksums.outputs.appnexus_checksum }}` |
+          files: |
+            OMSDK_Microsoft.xcframework.zip
+            AppNexusSDK.xcframework.zip
+          draft: false
+          prerelease: false
+
+      - name: Write to workflow summary
+        run: |
+          echo "## Release Summary" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "Successfully released AppNexus SDK v${{ inputs.version }}" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "### Changes Made" >> $GITHUB_STEP_SUMMARY
+          echo "- Updated \`Package.swift\` with new version and checksums" >> $GITHUB_STEP_SUMMARY
+          echo "- Created git tag \`${{ inputs.version }}\`" >> $GITHUB_STEP_SUMMARY
+          echo "- Published GitHub Release with XCFrameworks" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "### Checksums" >> $GITHUB_STEP_SUMMARY
+          echo "| Framework | Checksum |" >> $GITHUB_STEP_SUMMARY
+          echo "|-----------|----------|" >> $GITHUB_STEP_SUMMARY
+          echo "| OMSDK_Microsoft | \`${{ steps.checksums.outputs.omsdk_checksum }}\` |" >> $GITHUB_STEP_SUMMARY
+          echo "| AppNexusSDK | \`${{ steps.checksums.outputs.appnexus_checksum }}\` |" >> $GITHUB_STEP_SUMMARY
